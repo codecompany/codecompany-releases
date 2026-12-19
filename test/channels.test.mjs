@@ -4,7 +4,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { assertSupportedNpmVersion } from '../scripts/check-npm-oidc.mjs';
 import { publishChannel } from '../scripts/npm-channel.mjs';
+
+test('npm OIDC dist-tag guard accepts supported versions and fails closed otherwise', () => {
+  for (const version of ['11.21.0', '11.21.3', '11.99.0', '12.2.0', '12.2.1', '13.0.0', '24.0.0']) {
+    assert.doesNotThrow(() => assertSupportedNpmVersion(version));
+  }
+  for (const version of ['10.9.9', '11.20.9', '12.1.99', '11.21', '11.21.0-beta.1', 'unknown']) {
+    assert.throws(() => assertSupportedNpmVersion(version));
+  }
+});
 
 async function fixture(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cf-channel-test-'));

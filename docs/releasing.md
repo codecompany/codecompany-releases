@@ -77,9 +77,12 @@ termination signals to the native executable.
 After independent authorization, review/install the examples as
 `.github/workflows/ci.yml`, `.github/workflows/npm-candidate.yml`, and
 `.github/workflows/npm-publish.yml`. Review pinned action commits, hosted runner
-labels, Node 24.24.0 and the bundled npm version before use. npm OIDC dist-tag
-management requires npm CLI 11.21.0+ (or 12.2.0+ on the 12.x line); see
-[npm trusted publishing](https://docs.npmjs.com/trusted-publishers/).
+labels, Node 24.24.0 and its bundled npm version before use. The official
+[Node.js v24.24.0 archive](https://nodejs.org/en/download/archive/v24.24.0)
+lists npm 11.21.3. The inert publish example checks the actual `npm --version`
+at runtime and fails closed unless it is npm 11.21.0+ or 12.2.0+ (including
+later major versions). npm OIDC dist-tag operations are not supported by older
+CLIs; see [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/).
 
 Protect `main`, the release process and both `npm-pilot` and `npm-stable`
 environments with appropriate reviewers and branch restrictions. GitHub may
@@ -87,12 +90,15 @@ create a referenced environment without protection, so **create and protect
 them before enabling publishing**. The intended trusted publishers are for
 this public repository, `npm-publish.yml`, and the corresponding environment:
 pilot may publish; stable additionally needs npm's **Allow npm dist-tag**
-setting. Confirm npm's current OIDC/environment support and enable provenance.
-Only after all checks and approval, an administrator may set the repository
-variable `NPM_PUBLISHING_ENABLED` to `true`. Until then both publishing jobs
-skip, even when dispatched. No npm token is supplied; the jobs use GitHub OIDC.
-The first successful publish must satisfy npm's trusted-publisher enrollment
-deadline.
+setting, which is disabled by default and must be separately enabled for the
+trusted publisher that runs stable operations. Confirm npm's current
+OIDC/environment support and enable provenance. npm requires the trusted
+publisher's first successful publish within two days of configuring that
+publisher; do not configure trust until the package, workflow and release are
+ready for the authorized first publish. Only after all checks and approval,
+an administrator may set the repository variable `NPM_PUBLISHING_ENABLED` to
+`true`. Until then both publishing jobs skip, even when dispatched. No npm
+token is supplied; the jobs use GitHub OIDC.
 
 npm may assign `latest` on the first package publication even when another tag
 was requested. The pilot code therefore refuses to publish unless `latest`
