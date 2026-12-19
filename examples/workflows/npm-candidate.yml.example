@@ -1,0 +1,105 @@
+# INERT EXAMPLE: review prerequisites before installing in .github/workflows.
+name: Build and test npm candidate
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Immutable public prerelease tag
+        required: true
+        type: string
+      approved_checksums_sha256:
+        description: Independently approved SHA-256 of SHA256SUMS
+        required: true
+        type: string
+permissions:
+  contents: read
+env:
+  TAG: ${{ inputs.release_tag }}
+  APPROVED_SHA: ${{ inputs.approved_checksums_sha256 }}
+jobs:
+  candidate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      integrity: ${{ steps.pack.outputs.integrity }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.24.0'
+      - name: Verify the approved immutable release and pack once
+        id: pack
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node --input-type=module -e 'import {versionFromTag} from "./lib/manifest.mjs"; versionFromTag(process.env.TAG); if (!/^[a-f0-9]{64}$/.test(process.env.APPROVED_SHA)) throw Error("Invalid approved digest")'
+          test "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isImmutable,isDraft,isPrerelease --jq '.isImmutable and (.isDraft | not) and .isPrerelease')" = true
+          gh release verify "$TAG" --repo "$GITHUB_REPOSITORY"
+          mkdir "$RUNNER_TEMP/assets" "$RUNNER_TEMP/candidate"
+          for name in SHA256SUMS "cf_${TAG#v}_darwin_amd64.tar.gz" "cf_${TAG#v}_darwin_arm64.tar.gz" "cf_${TAG#v}_linux_amd64.tar.gz" "cf_${TAG#v}_linux_arm64.tar.gz"; do
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir "$RUNNER_TEMP/assets"
+            gh release verify-asset "$TAG" "$RUNNER_TEMP/assets/$name" --repo "$GITHUB_REPOSITORY"
+          done
+          npm test
+          node scripts/prepare-candidate.mjs "$TAG" "$APPROVED_SHA" "$RUNNER_TEMP/assets" "$RUNNER_TEMP/stage"
+          npm pack "$RUNNER_TEMP/stage" --pack-destination "$RUNNER_TEMP/candidate" --ignore-scripts
+          mv "$RUNNER_TEMP/candidate/"*.tgz "$RUNNER_TEMP/candidate/candidate.tgz"
+          integrity=$(node scripts/verify-package.mjs "$TAG" "$APPROVED_SHA" "$RUNNER_TEMP/candidate/candidate.tgz")
+          echo "integrity=$integrity" >> "$GITHUB_OUTPUT"
+      - id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: npm-candidate
+          path: ${{ runner.temp }}/candidate/candidate.tgz
+          if-no-files-found: error
+          retention-days: 90
+  native:
+    needs: candidate
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15-intel, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.24.0'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.candidate.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/candidate
+      - name: Install and execute as an unauthenticated consumer
+        env:
+          INTEGRITY: ${{ needs.candidate.outputs.integrity }}
+        run: |
+          set -euo pipefail
+          candidate="$RUNNER_TEMP/candidate/candidate.tgz"
+          test "sha512-$(openssl dgst -sha512 -binary "$candidate" | openssl base64 -A)" = "$INTEGRITY"
+          npm install --prefix "$RUNNER_TEMP/consumer" --no-save --ignore-scripts --no-audit --no-fund "$candidate"
+          XDG_CACHE_HOME="$RUNNER_TEMP/cache" "$RUNNER_TEMP/consumer/node_modules/.bin/cf" --version
+  seal:
+    needs: [candidate, native]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.candidate.outputs.artifact }}
+          merge-multiple: true
+          path: candidate
+      - name: Confirm the tested bytes
+        env:
+          INTEGRITY: ${{ needs.candidate.outputs.integrity }}
+        run: test "sha512-$(openssl dgst -sha512 -binary candidate/candidate.tgz | openssl base64 -A)" = "$INTEGRITY"
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: candidate/candidate.tgz

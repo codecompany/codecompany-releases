@@ -1,0 +1,153 @@
+# INERT EXAMPLE: review prerequisites before installing in .github/workflows.
+name: Publish or promote verified npm candidate
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Publish to next or promote a published version to latest
+        required: true
+        type: choice
+        options: [pilot, stable]
+      release_tag:
+        description: Approved release tag
+        required: true
+        type: string
+      approved_checksums_sha256:
+        description: Same independently approved SHA256SUMS digest as candidate
+        required: true
+        type: string
+      candidate_run_id:
+        description: Successful candidate workflow run ID
+        required: true
+        type: string
+      previous_latest:
+        description: Current latest version as a v-prefixed tag (stable only)
+        required: false
+        type: string
+permissions:
+  contents: read
+env:
+  TAG: ${{ inputs.release_tag }}
+  APPROVED_SHA: ${{ inputs.approved_checksums_sha256 }}
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      integrity: ${{ steps.check.outputs.integrity }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.24.0'
+      - name: Validate the successful candidate run
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.candidate_run_id }}
+        run: |
+          set -euo pipefail
+          node --input-type=module -e 'import {versionFromTag} from "./lib/manifest.mjs"; versionFromTag(process.env.TAG); if (!/^[a-f0-9]{64}$/.test(process.env.APPROVED_SHA)) throw Error("Invalid approved digest")'
+          [[ "$RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
+          jq -e --arg repo "$GITHUB_REPOSITORY" '.head_repository.full_name == $repo and .head_branch == "main" and .path == ".github/workflows/npm-candidate.yml" and .event == "workflow_dispatch" and .conclusion == "success"' <<< "$run" >/dev/null
+          sha=$(jq -er '.head_sha | select(test("^[a-f0-9]{40}$"))' <<< "$run")
+          artifact=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100" | jq -s -er '[.[].artifacts[] | select(.expired == false and .name == "npm-candidate")] | if length == 1 then .[0].id else error("Expected one unexpired candidate") end')
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          run-id: ${{ inputs.candidate_run_id }}
+          artifact-ids: ${{ steps.source.outputs.artifact }}
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: candidate
+      - name: Verify attestation and approved identity
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          gh attestation verify candidate/candidate.tgz --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/npm-candidate.yml" \
+            --source-ref refs/heads/main --source-digest "$SOURCE_SHA" --deny-self-hosted-runners
+          integrity=$(node scripts/verify-package.mjs "$TAG" "$APPROVED_SHA" candidate/candidate.tgz)
+          echo "integrity=$integrity" >> "$GITHUB_OUTPUT"
+      - id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verified-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: candidate/candidate.tgz
+          if-no-files-found: error
+          retention-days: 2
+  pilot:
+    needs: verify
+    if: inputs.operation == 'pilot' && vars.NPM_PUBLISHING_ENABLED == 'true'
+    environment: npm-pilot
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: cf-npm-channels
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.24.0'
+      - name: Require npm version supporting OIDC dist-tags
+        run: node scripts/check-npm-oidc.mjs
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact }}
+          merge-multiple: true
+          path: candidate
+      - name: Publish exact tested bytes to next using npm OIDC
+        env:
+          INTEGRITY: ${{ needs.verify.outputs.integrity }}
+        run: |
+          touch "$RUNNER_TEMP/empty.npmrc"
+          env -u NODE_AUTH_TOKEN -u NPM_TOKEN NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/empty.npmrc" node scripts/npm-channel.mjs pilot "$TAG" candidate/candidate.tgz "$INTEGRITY"
+  stable:
+    needs: verify
+    if: inputs.operation == 'stable' && vars.NPM_PUBLISHING_ENABLED == 'true'
+    environment: npm-stable
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: cf-npm-channels
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.24.0'
+      - name: Require npm version supporting OIDC dist-tags
+        run: node scripts/check-npm-oidc.mjs
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact }}
+          merge-multiple: true
+          path: candidate
+      - name: Promote the tested and published version using npm OIDC
+        env:
+          INTEGRITY: ${{ needs.verify.outputs.integrity }}
+          PREVIOUS: ${{ inputs.previous_latest }}
+        run: |
+          touch "$RUNNER_TEMP/empty.npmrc"
+          env -u NODE_AUTH_TOKEN -u NPM_TOKEN NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/empty.npmrc" node scripts/npm-channel.mjs stable "$TAG" candidate/candidate.tgz "$INTEGRITY" "$PREVIOUS"
