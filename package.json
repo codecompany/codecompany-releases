@@ -1,0 +1,16 @@
+{
+  "name": "@code-company/cf",
+  "version": "0.0.0-development",
+  "private": true,
+  "description": "Code Foundry CLI distribution launcher",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "bin": { "cf": "bin/cf.mjs" },
+  "files": ["bin", "lib", "release-manifest.json"],
+  "scripts": { "test": "node --test" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/codecompany/codecompany-releases.git"
+  },
+  "license": "UNLICENSED"
+}
