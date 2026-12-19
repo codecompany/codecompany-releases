@@ -41,10 +41,18 @@ candidate would put the decision in the hands of the artifact under test.
 
 On December 19, 2026, both signed Mac bundles passed `stapler validate`,
 `spctl --assess --type execute` and `syspolicy_check distribution` on an
-Apple Silicon Mac. The public npm and Homebrew installations both printed
-`cf 0.4.0`. The npm launcher reused the same executable on its second run
-and preserved quarantine on the bundle and executable. Native Intel launch
-remains unverified. See the [release record](../releasing.md#release-040).
+Apple Silicon Mac. The [native Intel test](https://github.com/codecompany/codecompany-releases/actions/runs/50529894680)
+also passed all three checks. On both architectures, the public npm and
+Homebrew installations printed `cf 0.4.0`. The npm launcher reused the same
+executable on its second run and preserved quarantine on the bundle and
+executable. See the [release record](../releasing.md#release-040).
+
+On the Intel host, `hw.cputype` returned the x86 family value 7. The original
+host check expected the x86-64 Mach-O value, which includes the ABI64 bit.
+The qualification script now checks 64-bit capability, CPU vendor, operating
+system, machine, Node architecture and translation state separately. The
+executable header check still requires the ABI64 bit. Keeping this change
+in the qualification script preserves the published launcher's exact bytes.
 
 ## Rollback
 

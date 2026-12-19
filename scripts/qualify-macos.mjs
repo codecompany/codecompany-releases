@@ -5,10 +5,36 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { macExecutable, sha256 } from '../lib/archive.mjs';
-import { requireNativeMac, checkMachO, verifyMacExecution } from '../lib/macos.mjs';
+import { nativeExecution, requireNativeMac, checkMachO, verifyMacExecution } from '../lib/macos.mjs';
 import { packageName, selectArchive } from '../lib/manifest.mjs';
 import { candidatePackage, runtimeFiles } from './template.mjs';
 import { approvedCandidate } from './verify-package.mjs';
+
+// Intel macOS can report the x86 family (7) in hw.cputype without the
+// ABI64 bit required in the Mach-O header. Keep host probes separate from
+// the byte-for-byte verified launcher shipped in the npm package.
+export function nativeIntelHardware() {
+  const probe = (command, args) => {
+    const result = childProcess.spawnSync(command, args, {
+      encoding: 'utf8', timeout: 5000, maxBuffer: 4096,
+      env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'C' }
+    });
+    if (result.error || result.signal || result.status !== 0 || result.stderr?.trim()) return '';
+    return result.stdout.trim();
+  };
+  const sysctl = key => probe('/usr/sbin/sysctl', ['-n', key]);
+  return probe('/usr/bin/uname', ['-m']) === 'x86_64' &&
+    ['7', '16777223'].includes(sysctl('hw.cputype')) &&
+    sysctl('hw.cpu64bit_capable') === '1' &&
+    sysctl('machdep.cpu.vendor') === 'GenuineIntel' && nativeExecution('x64');
+}
+
+export function requireQualificationHost(arch) {
+  if (arch !== 'x64') return requireNativeMac(arch);
+  if (process.platform !== 'darwin' || process.arch !== 'x64' || !nativeIntelHardware()) {
+    throw new Error('Qualification requires native macOS on an Intel x64 host.');
+  }
+}
 
 export function checkVersion(stdout, version) {
   if (stdout !== `cf ${version}\n`) throw new Error('Unexpected cf --version output.');
@@ -67,7 +93,7 @@ async function exercise(dir, candidate, manifest, entry) {
 
 // A real cold launch contacts the public release host. Offline tests never invoke this path.
 export async function qualify([arch, tag, digest, team, tarball, expected, ...extra]) {
-  requireNativeMac(arch);
+  requireQualificationHost(arch);
   if (!expected || extra.length) throw new Error('Expected ARCH TAG CHECKSUMS_SHA256 TEAM_ID TARBALL SHA512_SRI.');
   const candidate = path.resolve(tarball);
   const manifest = await approvedCandidate(tag, digest, team, candidate, expected);

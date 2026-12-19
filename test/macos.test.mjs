@@ -7,8 +7,9 @@ import { fixture, header, team } from '../fixtures/archives.mjs';
 import { extractArchive, macExecutable, resources } from '../lib/archive.mjs';
 import { getBinary } from '../lib/download.mjs';
 import {
-  checkMachO, nativeExecution, propagateQuarantine, quarantineArchive, readQuarantine, requireNativeMac, verifyMacExecution
+  checkMachO, nativeExecution, propagateQuarantine, quarantineArchive, readQuarantine, verifyMacExecution
 } from '../lib/macos.mjs';
+import { nativeIntelHardware, requireQualificationHost } from '../scripts/qualify-macos.mjs';
 
 const native = { skip: process.platform !== 'darwin' };
 const attribute = 'com.apple.quarantine';
@@ -63,21 +64,53 @@ test('Mach-O checks reject truncation, wrong CPU, scripts, universal images and 
   }
 });
 
+test('Intel family 7 requires independent 64-bit evidence and never qualifies as a Mach-O CPU', t => {
+  const values = {
+    '-m': ok('x86_64'), 'hw.cputype': ok('7'), 'hw.cpu64bit_capable': ok('1'),
+    'machdep.cpu.vendor': ok('GenuineIntel'), 'sysctl.proc_translated': ok('0')
+  };
+  t.mock.method(childProcess, 'spawnSync', (cmd, args) => {
+    assert.equal(cmd, args[0] === '-m' ? '/usr/bin/uname' : '/usr/sbin/sysctl');
+    return values[args.at(-1)];
+  });
+  assert.equal(nativeIntelHardware(), true);
+  const binary = header('x64');
+  binary.writeUInt32LE(7, 4);
+  assert.throws(() => checkMachO(binary, 'x64'), /Mach-O/);
+  for (const [key, fault] of [
+    ['-m', ok('arm64')], ['hw.cputype', ok('16777228')], ['hw.cputype', ok('07')],
+    ['hw.cpu64bit_capable', ok('0')], ['machdep.cpu.vendor', ok('unknown')],
+    ['sysctl.proc_translated', ok('1')], ['sysctl.proc_translated', denied],
+    ['hw.cputype', denied], ['hw.cputype', { ...ok('7'), stderr: 'warning' }],
+    ['hw.cputype', { ...ok('7'), error: new Error('timeout') }],
+    ['hw.cputype', { ...ok('7'), signal: 'SIGKILL' }]
+  ]) {
+    const original = values[key];
+    values[key] = fault;
+    assert.equal(nativeIntelHardware(), false, key);
+    values[key] = original;
+  }
+  values['sysctl.proc_translated'] = { status: 1, stdout: '', stderr: "sysctl: unknown oid 'sysctl.proc_translated'\n" };
+  assert.equal(nativeIntelHardware(), true);
+  values['hw.cputype'] = ok('16777223');
+  assert.equal(nativeIntelHardware(), true);
+});
+
 test('native host guard rejects wrong OS or CPU, translation and unknown state', t => {
-  assert.throws(() => requireNativeMac('universal'));
-  assert.throws(() => requireNativeMac(process.arch === 'arm64' ? 'x64' : 'arm64'));
+  assert.throws(() => requireQualificationHost('universal'));
+  assert.throws(() => requireQualificationHost(process.arch === 'arm64' ? 'x64' : 'arm64'));
   if (process.platform !== 'darwin') {
-    assert.throws(() => requireNativeMac(process.arch));
+    assert.throws(() => requireQualificationHost(process.arch));
     return;
   }
   const system = childProcess.spawnSync;
   let fault;
   t.mock.method(childProcess, 'spawnSync', (cmd, args, options) =>
     args.at(-1) === fault?.[0] ? fault[1] : system(cmd, args, options));
-  requireNativeMac(process.arch);
+  requireQualificationHost(process.arch);
   for (fault of [['-m', ok('unknown')], ['hw.cputype', ok('0')], ['sysctl.proc_translated', ok('1')],
     ['sysctl.proc_translated', ok('')], ['sysctl.proc_translated', denied]]) {
-    assert.throws(() => requireNativeMac(process.arch), /macOS/);
+    assert.throws(() => requireQualificationHost(process.arch), /macOS/);
   }
 });
 

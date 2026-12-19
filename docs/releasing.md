@@ -16,15 +16,17 @@ downloaded both Mac archives and matched their SHA-256 digests.
 | Check | Apple Silicon | Intel |
 | --- | --- | --- |
 | Apple notarization and stapled ticket | Passed | Passed |
-| Gatekeeper assessment on Apple Silicon | Passed | Passed |
-| Native install and launch via Homebrew | Passed | Pending |
-| Native npm first launch and cache reuse | Passed | Pending |
+| Gatekeeper assessment on the native host | Passed | Passed |
+| Native install and launch via Homebrew | Passed | Passed |
+| Native npm first launch and cache reuse | Passed | Passed |
 
-The native host ran macOS 26.5.1, Node.js 24.12.0 and npm 11.6.2.
-Both installers ran in isolated prefixes. The npm test used an empty home
-directory and no registry credentials. Both printed `cf 0.4.0`. The Intel
-archive still needs a native Intel host for the execution checks below.
-Linux archives were checked for integrity only during this release.
+The Apple Silicon host ran macOS 26.5.1, Node.js 24.12.0 and npm 11.6.2.
+The [native Intel run](https://github.com/codecompany/codecompany-releases/actions/runs/50529894680/job/155913825322)
+used macOS 15.8.3, Node.js 22.23.2, npm 10.9.8 and Homebrew 7.0.21.
+Both installers printed `cf 0.4.0` on each architecture. The npm launcher
+reused the same cached executable. Quarantine remained present on the bundle
+and executable. Both native records passed `scripts/check-macos-results.mjs`
+against the same npm tarball. Linux archives were checked for integrity only.
 
 | Input | Value |
 | --- | --- |
@@ -145,8 +147,13 @@ node scripts/qualify-macos.mjs arm64 "$TAG" "$SUMS_SHA256" "$TEAM_ID" "$TARBALL"
 ```
 
 Each command requires the requested Node architecture, matching `uname -m`
-and `hw.cputype`, plus a native result from `sysctl.proc_translated`. The
-normal result is zero. On x64 only, the [documented missing translation
+and `hw.cputype`, plus a native result from `sysctl.proc_translated`.
+On Intel, the host may report the x86 CPU family (`7`) or the full x86-64
+value (`16777223`). Require `hw.cpu64bit_capable=1` and a `GenuineIntel`
+vendor in either case. Only the full x86-64 value is valid in an Intel
+Mach-O executable header.
+
+The normal translation probe result is zero. On x64 only, the [documented missing translation
 OID](https://developer.apple.com/documentation/apple-silicon/about-the-rosetta-translation-environment)
 is accepted when the system reports exactly that missing OID and the CPU
 vendor is GenuineIntel. Translation and other probe failures block qualification.
